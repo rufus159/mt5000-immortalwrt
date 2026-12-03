@@ -1,0 +1,393 @@
+From: MT5000 local build <local@mt5000>
+
+net: dsa: rtl8366ub: unify indirect-access serialization behind phy_mutex
+
+All MDIO indirect accesses (OCP, MIB, table, L2, ...) share the
+CTRL0/ADDRESS/CTRL1/DATA hardware registers.  The driver used four
+independent mutexes, so sequences belonging to different users could
+interleave and rewrite the shared address context, producing corrupt
+reads that surfaced as bogus link-state transitions (P0 fake link
+down).
+
+Serialize every public register access behind priv->phy_mutex when
+serial_mdio is enabled (default), mirroring the vendor SDK's single
+global RTKSW_API_LOCK.  The OCP accessors switch to the low-level
+__rtl8366ub_reg_{read,write} variants to avoid re-taking the lock.
+
+Add a debugfs observability node:
+
+  /sys/kernel/debug/rtl8366ub/serial_mdio  - runtime A/B switch
+  /sys/kernel/debug/rtl8366ub/stats        - ocp_reads / overlap /
+                                             bad_resolved counters
+
+bad_resolved counts corrupt link-state reads filtered by the debounce
+logic in rtl8366ub_phy_read_status().  This complements (does not
+replace) the PHY link-state debounce: with the lock enabled the root
+cause is addressed, and the debounce remains as a defensive filter.
+---
+--- a/drivers/net/dsa/realtek/rtl8366ub_reg.c
++++ b/drivers/net/dsa/realtek/rtl8366ub_reg.c
+@@ -16,13 +16,15 @@
+ #define RTL8366UB_MDIO_READ_OP 0x0001
+ #define RTL8366UB_MDIO_WRITE_OP 0x0003
+ 
+-int rtl8366ub_reg_read(struct rtl8366ub_priv *priv, u16 reg, u16 *val)
++/*
++ * Low-level accessor: serializes on the MDIO bus only.  Callers that
++ * already hold priv->phy_mutex (the OCP accessors) must use this
++ * variant to avoid re-taking the lock.
++ */
++int __rtl8366ub_reg_read(struct rtl8366ub_priv *priv, u16 reg, u16 *val)
+ {
+ 	int ret;
+ 
+-	if (!priv || !priv->bus || !val)
+-		return -EINVAL;
+-
+ 	mutex_lock(&priv->bus->mdio_lock);
+ 	ret = __mdiobus_write(priv->bus, priv->mdio_addr, RTL8366UB_MDIO_CTRL0_REG,
+ 			      RTL8366UB_MDIO_ADDR_OP);
+@@ -45,13 +47,10 @@
+ 	return ret;
+ }
+ 
+-int rtl8366ub_reg_write(struct rtl8366ub_priv *priv, u16 reg, u16 val)
++int __rtl8366ub_reg_write(struct rtl8366ub_priv *priv, u16 reg, u16 val)
+ {
+ 	int ret;
+ 
+-	if (!priv || !priv->bus)
+-		return -EINVAL;
+-
+ 	mutex_lock(&priv->bus->mdio_lock);
+ 	ret = __mdiobus_write(priv->bus, priv->mdio_addr, RTL8366UB_MDIO_CTRL0_REG,
+ 			      RTL8366UB_MDIO_ADDR_OP);
+@@ -69,3 +68,56 @@
+ 	mutex_unlock(&priv->bus->mdio_lock);
+ 	return ret < 0 ? ret : 0;
+ }
++
++
++/*
++ * Public accessors.  Every indirect access shares the CTRL0/ADDRESS/
++ * CTRL1/DATA hardware registers, so sequences belonging to different
++ * users (OCP, MIB, table, L2, ...) must never interleave: an inserted
++ * sequence rewrites the shared address context and produces corrupt
++ * reads.  When serial_mdio is enabled (the default) all public access
++ * is serialized behind phy_mutex, mirroring the vendor SDK's single
++ * global RTKSW_API_LOCK.  overlap counts register accesses arriving
++ * while an OCP transaction is in progress.
++ */
++int rtl8366ub_reg_read(struct rtl8366ub_priv *priv, u16 reg, u16 *val)
++{
++	bool serial;
++	int ret;
++
++	if (!priv || !priv->bus || !val)
++		return -EINVAL;
++
++	if (atomic_read(&priv->ocp_active))
++		atomic64_inc(&priv->overlap);
++
++	serial = priv->serial_mdio;
++	if (serial)
++		mutex_lock(&priv->phy_mutex);
++	ret = __rtl8366ub_reg_read(priv, reg, val);
++	if (serial)
++		mutex_unlock(&priv->phy_mutex);
++
++	return ret;
++}
++
++int rtl8366ub_reg_write(struct rtl8366ub_priv *priv, u16 reg, u16 val)
++{
++	bool serial;
++	int ret;
++
++	if (!priv || !priv->bus)
++		return -EINVAL;
++
++	if (atomic_read(&priv->ocp_active))
++		atomic64_inc(&priv->overlap);
++
++	serial = priv->serial_mdio;
++	if (serial)
++		mutex_lock(&priv->phy_mutex);
++	ret = __rtl8366ub_reg_write(priv, reg, val);
++	if (serial)
++		mutex_unlock(&priv->phy_mutex);
++
++	return ret;
++}
+--- a/drivers/net/dsa/realtek/rtl8366ub_reg.h
++++ b/drivers/net/dsa/realtek/rtl8366ub_reg.h
+@@ -9,4 +9,8 @@
+ int rtl8366ub_reg_read(struct rtl8366ub_priv *priv, u16 reg, u16 *val);
+ int rtl8366ub_reg_write(struct rtl8366ub_priv *priv, u16 reg, u16 val);
+ 
++/* Low-level variants: caller already holds priv->phy_mutex (OCP path) */
++int __rtl8366ub_reg_read(struct rtl8366ub_priv *priv, u16 reg, u16 *val);
++int __rtl8366ub_reg_write(struct rtl8366ub_priv *priv, u16 reg, u16 val);
++
+ #endif
+--- a/drivers/net/dsa/realtek/rtl8366ub_port.c
++++ b/drivers/net/dsa/realtek/rtl8366ub_port.c
+@@ -48,20 +48,20 @@
+ 	if (!info || info->type != RTL8366UB_PORT_UTP || addr & 1)
+ 		return -EINVAL;
+ 
+-	ret = rtl8366ub_reg_read(priv, RTL8366UB_OCP_MSB_REG, &val);
++	ret = __rtl8366ub_reg_read(priv, RTL8366UB_OCP_MSB_REG, &val);
+ 	if (ret)
+ 		return ret;
+ 
+ 	val &= ~RTL8366UB_OCP_MSB_MASK;
+ 	val |= FIELD_PREP(RTL8366UB_OCP_MSB_MASK, addr >> 10);
+-	ret = rtl8366ub_reg_write(priv, RTL8366UB_OCP_MSB_REG, val);
++	ret = __rtl8366ub_reg_write(priv, RTL8366UB_OCP_MSB_REG, val);
+ 	if (ret)
+ 		return ret;
+ 
+ 	val = RTL8366UB_INDACC_PHY | ((addr >> 6 & 0xf) << 8) | (info->physical_port << 5) |
+ 	      (addr >> 1 & 0x1f);
+ 
+-	return rtl8366ub_reg_write(priv, RTL8366UB_INDACC_ADDR_REG, val);
++	return __rtl8366ub_reg_write(priv, RTL8366UB_INDACC_ADDR_REG, val);
+ }
+ 
+ static int rtl8366ub_ocp_wait(struct rtl8366ub_priv *priv)
+@@ -71,7 +71,7 @@
+ 	int i;
+ 
+ 	for (i = 0; i < RTL8366UB_INDACC_TIMEOUT; i++) {
+-		ret = rtl8366ub_reg_read(priv, RTL8366UB_INDACC_STATUS_REG, &val);
++		ret = __rtl8366ub_reg_read(priv, RTL8366UB_INDACC_STATUS_REG, &val);
+ 		if (ret)
+ 			return ret;
+ 		if (!(val & RTL8366UB_INDACC_BUSY))
+@@ -88,13 +88,16 @@
+ 	if (!val)
+ 		return -EINVAL;
+ 
++	atomic64_inc(&priv->ocp_reads);
++
+ 	mutex_lock(&priv->phy_mutex);
++	atomic_inc(&priv->ocp_active);
+ 
+ 	ret = rtl8366ub_ocp_prepare(priv, port, addr);
+ 	if (ret)
+ 		goto out;
+ 
+-	ret = rtl8366ub_reg_write(priv, RTL8366UB_INDACC_CTRL_REG, RTL8366UB_INDACC_CMD);
++	ret = __rtl8366ub_reg_write(priv, RTL8366UB_INDACC_CTRL_REG, RTL8366UB_INDACC_CMD);
+ 	if (ret)
+ 		goto out;
+ 
+@@ -102,9 +105,10 @@
+ 	if (ret)
+ 		goto out;
+ 
+-	ret = rtl8366ub_reg_read(priv, RTL8366UB_INDACC_RDATA_REG, val);
++	ret = __rtl8366ub_reg_read(priv, RTL8366UB_INDACC_RDATA_REG, val);
+ 
+ out:
++	atomic_dec(&priv->ocp_active);
+ 	mutex_unlock(&priv->phy_mutex);
+ 	return ret;
+ }
+@@ -114,16 +118,17 @@
+ 	int ret;
+ 
+ 	mutex_lock(&priv->phy_mutex);
++	atomic_inc(&priv->ocp_active);
+ 
+ 	ret = rtl8366ub_ocp_prepare(priv, port, addr);
+ 	if (ret)
+ 		goto out;
+ 
+-	ret = rtl8366ub_reg_write(priv, RTL8366UB_INDACC_WDATA_REG, val);
++	ret = __rtl8366ub_reg_write(priv, RTL8366UB_INDACC_WDATA_REG, val);
+ 	if (ret)
+ 		goto out;
+ 
+-	ret = rtl8366ub_reg_write(priv, RTL8366UB_INDACC_CTRL_REG,
++	ret = __rtl8366ub_reg_write(priv, RTL8366UB_INDACC_CTRL_REG,
+ 				  RTL8366UB_INDACC_WRITE | RTL8366UB_INDACC_CMD);
+ 	if (ret)
+ 		goto out;
+@@ -131,6 +136,7 @@
+ 	ret = rtl8366ub_ocp_wait(priv);
+ 
+ out:
++	atomic_dec(&priv->ocp_active);
+ 	mutex_unlock(&priv->phy_mutex);
+ 	return ret;
+ }
+--- a/drivers/net/dsa/realtek/rtl8366ub_dsa.h
++++ b/drivers/net/dsa/realtek/rtl8366ub_dsa.h
+@@ -1,10 +1,13 @@
+ #ifndef __RTL8366_DSA_H__
+ #define __RTL8366_DSA_H__
+ 
++#include <linux/atomic.h>
+ #include <linux/mutex.h>
+ #include <linux/phy.h>
+ #include <linux/types.h>
+ 
++struct dentry;
++
+ #define RTL8366UB_NUM_PORTS 4
+ #define RTL8366UB_MAX_LOGICAL_PORT 18
+ #define RTL8366UB_EXT_PORT0 16
+@@ -58,6 +61,14 @@
+ 	/* PHY link debounce state, see rtl8366ub_phy_read_status() */
+ 	u8 link_debounce[RTL8366UB_NUM_PORTS];
+ 	u8 link_settled;
++
++	/* Unified indirect-access serialization (A/B switch + counters) */
++	bool serial_mdio;
++	atomic_t ocp_active;
++	atomic64_t ocp_reads;
++	atomic64_t overlap;
++	atomic64_t bad_resolved;
++	struct dentry *debugfs_dir;
+ };
+ 
+ const struct rtl8366ub_port_info *rtl8366ub_get_port_info(int port);
+@@ -101,4 +112,7 @@
+ int rtl8366ub_phy_driver_register(void);
+ void rtl8366ub_phy_driver_unregister(void);
+ 
++int rtl8366ub_debugfs_init(struct rtl8366ub_priv *priv);
++void rtl8366ub_debugfs_remove(struct rtl8366ub_priv *priv);
++
+ #endif
+--- a/drivers/net/dsa/realtek/rtl8366ub_dsa.c
++++ b/drivers/net/dsa/realtek/rtl8366ub_dsa.c
+@@ -14,6 +14,8 @@
+ #include <linux/bitops.h>
+ #include <net/dsa.h>
+ #include <linux/gpio/consumer.h>
++#include <linux/debugfs.h>
++#include <linux/seq_file.h>
+ 
+ #include "rtl8366ub_dsa.h"
+ #include "rtl8366ub_init.h"
+@@ -946,6 +948,12 @@
+ 	mutex_init(&priv->phy_mutex);
+ 	mutex_init(&priv->table_mutex);
+ 	mutex_init(&priv->mib_mutex);
++
++	priv->serial_mdio = true;
++	atomic_set(&priv->ocp_active, 0);
++	atomic64_set(&priv->ocp_reads, 0);
++	atomic64_set(&priv->overlap, 0);
++	atomic64_set(&priv->bad_resolved, 0);
+ 	dev_set_drvdata(&mdiodev->dev, priv);
+ 
+ 	priv->mdio_addr = mdiodev->addr;
+@@ -959,6 +967,8 @@
+ 		return ret;
+ 	}
+ 
++	rtl8366ub_debugfs_init(priv);
++
+ 	return 0;
+ }
+ 
+@@ -966,9 +976,85 @@
+ {
+ 	struct rtl8366ub_priv *priv = dev_get_drvdata(&mdiodev->dev);
+ 
++	rtl8366ub_debugfs_remove(priv);
++
+ 	dsa_unregister_switch(priv->ds);
+ }
+ 
++
++/*
++ * debugfs observability for the unified indirect-access lock:
++ *
++ *   serial_mdio - 1 = all public register access serialized behind
++ *                 phy_mutex (default, mirrors vendor SDK behaviour);
++ *                 0 = legacy bus-lock-only behaviour (A/B testing)
++ *   stats       - serial_mdio / ocp_reads / overlap (register accesses
++ *                 arriving during an OCP transaction) / bad_resolved
++ *                 (debounce-filtered corrupt link-state reads)
++ */
++#if IS_ENABLED(CONFIG_DEBUG_FS)
++static int rtl8366ub_debugfs_serial_mdio_get(void *data, u64 *val)
++{
++	struct rtl8366ub_priv *priv = data;
++
++	*val = priv->serial_mdio ? 1 : 0;
++
++	return 0;
++}
++
++static int rtl8366ub_debugfs_serial_mdio_set(void *data, u64 val)
++{
++	struct rtl8366ub_priv *priv = data;
++	bool newval = !!val;
++
++	mutex_lock(&priv->phy_mutex);
++	priv->serial_mdio = newval;
++	mutex_unlock(&priv->phy_mutex);
++	dev_info(priv->dev, "serial_mdio switched to %d\n", newval ? 1 : 0);
++
++	return 0;
++}
++DEFINE_DEBUGFS_ATTRIBUTE(rtl8366ub_debugfs_serial_mdio_fops,
++			 rtl8366ub_debugfs_serial_mdio_get,
++			 rtl8366ub_debugfs_serial_mdio_set, "%llu\n");
++
++static int rtl8366ub_debugfs_stats_show(struct seq_file *m, void *v)
++{
++	struct rtl8366ub_priv *priv = m->private;
++
++	seq_printf(m,
++		   "serial_mdio=%d\nocp_reads=%lld\noverlap=%lld\nbad_resolved=%lld\nocp_active=%d\n",
++		   priv->serial_mdio ? 1 : 0,
++		   atomic64_read(&priv->ocp_reads),
++		   atomic64_read(&priv->overlap),
++		   atomic64_read(&priv->bad_resolved),
++		   atomic_read(&priv->ocp_active));
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(rtl8366ub_debugfs_stats);
++#endif
++
++int rtl8366ub_debugfs_init(struct rtl8366ub_priv *priv)
++{
++#if IS_ENABLED(CONFIG_DEBUG_FS)
++	priv->debugfs_dir = debugfs_create_dir("rtl8366ub", NULL);
++	debugfs_create_file("serial_mdio", 0644, priv->debugfs_dir, priv,
++			    &rtl8366ub_debugfs_serial_mdio_fops);
++	debugfs_create_file("stats", 0444, priv->debugfs_dir, priv,
++			    &rtl8366ub_debugfs_stats_fops);
++#endif
++	return 0;
++}
++
++void rtl8366ub_debugfs_remove(struct rtl8366ub_priv *priv)
++{
++#if IS_ENABLED(CONFIG_DEBUG_FS)
++	debugfs_remove_recursive(priv->debugfs_dir);
++	priv->debugfs_dir = NULL;
++#endif
++}
++
+ static const struct of_device_id rtl8366ub_mdio_of_match[] = {
+ 	{ .compatible = "realtek,rtl8366ub" },
+ 	{ /* sentinel */ },
+--- a/drivers/net/dsa/realtek/rtl8366ub_phy.c
++++ b/drivers/net/dsa/realtek/rtl8366ub_phy.c
+@@ -175,6 +175,7 @@
+ 		} else if (++priv->link_debounce[port] < RTL8366UB_LINK_DEBOUNCE) {
+ 			phydev_dbg(phydev, "ignoring unconfirmed link state %d\n",
+ 				   link);
++			atomic64_inc(&priv->bad_resolved);
+ 			return 0;
+ 		}
+ 	}
