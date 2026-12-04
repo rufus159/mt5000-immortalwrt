@@ -60,7 +60,7 @@
    mutex，不同使用方的序列可互相插入、改写地址上下文产生坏读。本提交把所有
    公开寄存器访问统一串行化到 `phy_mutex` 后面（对齐官方 SDK 的单一全局锁
    `RTKSW_API_LOCK`），并新增 debugfs 观测口 `/sys/kernel/debug/rtl8366ub/{serial_mdio,stats}`
-   用于运行时 A/B 开关与计数器。**实机 A/B 已验证根除坏读**（见第 3.3 节）。
+   用于运行时 A/B 开关与计数器。**实机 A/B 在测试窗口内未再观测到坏读**（见第 3.3 节；长窗口数据见守夜报告）。
 
 ## 3. 已知事项
 
@@ -127,7 +127,7 @@ DEFINE_MUTEX(rtksw_api_mutex);
 里加锁与解锁是两处独立读取 `serial_mdio` 判定，而跳过解锁 → `phy_mutex` 永久泄漏
 → 后续所有 OCP 访问永久阻塞 → kworker 卡死（现象：SSH 卡死、ping/Web 正常）。
 已修复：① `reg_read/reg_write` 用局部变量固化判定，使 lock/unlock 严格配对；
-② `serial_mdio_set` 切换时持 `phy_mutex` 保证与 lock/unlock 序列互斥。
+② `serial_mdio_set` 切换时持 `phy_mutex`，与 lock/unlock 序列互斥。
 
 修复后 A/B/A 复测（同一压力脚本高频轮询 MIB + PHY 状态）：
 
