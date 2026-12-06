@@ -1,4 +1,4 @@
-# GL.iNet GL-MT5000 · ImmortalWrt 25.12 移植（照搬测试指南）
+# GL.iNet GL-MT5000 · ImmortalWrt 25.12 移植（测试指南）
 
 > **当前主线：`openwrt-25.12` / Linux 6.12.118 — 已刷机实机验证通过（2026-12-06）**
 >
