@@ -1,6 +1,6 @@
 # GL.iNet GL-MT5000 · ImmortalWrt 25.12 移植（照搬测试指南）
 
-> **当前主线：`immortalwrt-25.12` / Linux 6.12.118 — 已刷机实机验证通过（2026-12-06）**
+> **当前主线：`openwrt-25.12` / Linux 6.12.118 — 已刷机实机验证通过（2026-12-06）**
 >
 > 本仓库只提供**源码补丁与构建配方**。固件一律**本地编译**，不发布二进制、不使用 CI、不提供 Release 下载。
 > 结论严格区分「已验证 / 仍在测试中」，未实测项不作结论，请勿用于生产环境。
@@ -66,13 +66,6 @@ make -j$(nproc)
 | 编译机 | x86_64 Linux，建议 ≥8 GiB 内存（`-j` 按内存算，每进程峰值 ~1.3G）、≥45 G 磁盘、大小写敏感文件系统 |
 | 基础依赖 | `gcc g++ make git python3 flex bison libncurses-dev zlib1g-dev libssl-dev libelf-dev squashfs-tools` 等（OpenWrt 标准清单） |
 
-### 关于网络代理
-拉取源码若直连 GitHub 不通，可按需临时指定代理（**仅拉取阶段，与编译无关**）：
-```sh
-git -c http.proxy=http://<代理IP>:7890 clone ...
-# 或 export HTTPS_PROXY=http://<代理IP>:7890
-```
-代理地址取决于你自己的网络环境，本配方不内置任何地址。
 
 ---
 
@@ -212,8 +205,6 @@ LuCI「状态-实时信息-带宽」由 `luci-bwc` 读 `/proc/net/dev`。
 | 真实插拔 | phy down/up 正确上报，事件链完整；插拔后 90s 静默对照零新增事件 |
 | 日志 | 调试级别落盘 eMMC `/root/logs/`，内核与 userland 标记实时写入、重启不丢 |
 
-sysupgrade 参考校验值（第四版）：`e054d313e004f0181e1b1eb65d59b72b1af0ae24f950f961f3b334568f343fcd`
-（**仅用于你自己编译后比对，本仓库不提供固件**）。
 
 ## 7. 仍在测试中（未论证，勿视为通过）
 
@@ -249,7 +240,6 @@ legacy-6.18/                     ⚠️ 已废弃的 6.18 阶段内容，仅存�
 
 参考来源：OpenWrt 上游 [PR #24237](https://github.com/openwrt/openwrt/pull/24237)
 （GL.iNet `GLiNet-Tech`，Hongjian Zhang、Tao Luo 等）；25.12 回移补丁机制借鉴
-[Kitsune2077/mt5000-immortalwrt](https://github.com/Kitsune2077/mt5000-immortalwrt)（思路致谢，
-其在线编译/改 LAN IP/首启脚本的做法与本仓库约束冲突，未采用）。
+[Kitsune2077/mt5000-immortalwrt](https://github.com/Kitsune2077/mt5000-immortalwrt)（思路致谢）。
 
 许可证：GPL-2.0（见 [LICENSE](LICENSE)）
