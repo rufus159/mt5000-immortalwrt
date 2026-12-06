@@ -1,0 +1,98 @@
+diff --git a/drivers/net/dsa/realtek/rtl8366ub_dsa.h b/drivers/net/dsa/realtek/rtl8366ub_dsa.h
+--- a/drivers/net/dsa/realtek/rtl8366ub_dsa.h
++++ b/drivers/net/dsa/realtek/rtl8366ub_dsa.h
+@@ -54,6 +54,10 @@ struct rtl8366ub_priv {
+ 	struct mutex mib_mutex;
+ 
+ 	struct rtl8366ub_port ports[RTL8366UB_NUM_PORTS];
++
++	/* PHY link debounce state, see rtl8366ub_phy_read_status() */
++	u8 link_debounce[RTL8366UB_NUM_PORTS];
++	u8 link_settled;
+ };
+ 
+ const struct rtl8366ub_port_info *rtl8366ub_get_port_info(int port);
+diff --git a/drivers/net/dsa/realtek/rtl8366ub_phy.c b/drivers/net/dsa/realtek/rtl8366ub_phy.c
+--- a/drivers/net/dsa/realtek/rtl8366ub_phy.c
++++ b/drivers/net/dsa/realtek/rtl8366ub_phy.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0
+ 
++#include <linux/delay.h>
+ #include <linux/ethtool.h>
+ #include <linux/mii.h>
+ #include <linux/of.h>
+@@ -12,6 +13,9 @@
+ #define RTL8366UB_PHY_2P5G_ADV BIT(7)
+ #define RTL8366UB_PHY_RESOLVED_REG 0xa434
+ 
++/* Poll cycles a new link state must persist before it is accepted */
++#define RTL8366UB_LINK_DEBOUNCE 2
++
+ static struct rtl8366ub_priv *rtl8366ub_phy_priv(struct phy_device *phydev)
+ {
+ 	return dev_get_drvdata(phydev->mdio.bus->parent);
+@@ -121,8 +125,10 @@ static int rtl8366ub_phy_config_aneg(struct phy_device *phydev)
+ static int rtl8366ub_phy_read_status(struct phy_device *phydev)
+ {
+ 	struct rtl8366ub_priv *priv = rtl8366ub_phy_priv(phydev);
++	int port = phydev->mdio.addr;
+ 	bool tx_pause;
+ 	bool rx_pause;
++	bool link;
+ 	u16 resolved;
+ 	u16 bmsr;
+ 	u16 lpa;
+@@ -131,11 +137,50 @@ static int rtl8366ub_phy_read_status(struct phy_device *phydev)
+ 	if (!priv)
+ 		return -ENODEV;
+ 
+-	ret = rtl8366ub_ocp_read(priv, phydev->mdio.addr, RTL8366UB_PHY_RESOLVED_REG, &resolved);
++	ret = rtl8366ub_ocp_read(priv, port, RTL8366UB_PHY_RESOLVED_REG, &resolved);
+ 	if (ret)
+ 		return ret;
+ 
+-	phydev->link = !!(resolved & BIT(2));
++	link = !!(resolved & BIT(2));
++
++	/*
++	 * The link state is fetched with an indirect OCP read, which
++	 * occasionally returns a value inconsistent with the surrounding
++	 * samples. Acting on a single sample flips phydev->link, makes phylib
++	 * drop the carrier and throws away the frames queued at that moment;
++	 * on GL-MT5000 this shows up as a spurious link down once per second
++	 * even while the port is idle. Re-read to confirm a transition.
++	 */
++	if (link != phydev->link) {
++		usleep_range(1000, 2000);
++
++		ret = rtl8366ub_ocp_read(priv, port, RTL8366UB_PHY_RESOLVED_REG,
++					 &resolved);
++		if (ret)
++			return ret;
++
++		link = !!(resolved & BIT(2));
++	}
++
++	/*
++	 * If the re-read disagrees as well, require RTL8366UB_LINK_DEBOUNCE
++	 * consecutive poll cycles to report the new state before accepting it,
++	 * so a real cable unplug is noticed at most one poll cycle later. The
++	 * first sample of a port is always accepted, so the link does not lose
++	 * an extra second after probe.
++	 */
++	if (link != phydev->link) {
++		if (!(priv->link_settled & BIT(port))) {
++			priv->link_settled |= BIT(port);
++		} else if (++priv->link_debounce[port] < RTL8366UB_LINK_DEBOUNCE) {
++			phydev_dbg(phydev, "ignoring unconfirmed link state %d\n",
++				   link);
++			return 0;
++		}
++	}
++	priv->link_debounce[port] = 0;
++
++	phydev->link = link;
+ 	if (!phydev->link) {
+ 		phydev->speed = SPEED_UNKNOWN;
+ 		phydev->duplex = DUPLEX_UNKNOWN;

@@ -1,6 +1,13 @@
 # Keep patch files byte-exact: no CRLF conversion on any platform.
+# A single CR byte changes a hunk context and makes git apply fail.
 *.patch -text
 *.diff -text
 
-# Shell scripts must stay LF: a CRLF shebang breaks on the router.
-*.sh text eol=lf
+# Everything that is copied into a Linux build tree or run by a shell
+# must stay LF (CRLF in .config / DTS / seed causes subtle build failures).
+*.sh    text eol=lf
+*.seed  text eol=lf
+*.dts   text eol=lf
+*.dtsi  text eol=lf
+*.md    text eol=lf
+*.gitignore text eol=lf

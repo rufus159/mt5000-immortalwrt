@@ -8,3 +8,13 @@ dist/
 # build-local.sh 的运行态标记
 .mt5000-patches.applied
 .mt5000-newfiles.tmp
+
+# 绝不把固件二进制 / 编译产物发布到本仓库（硬约束）
+*.bin
+*.img
+*.tar.gz
+*.tgz
+*.ipk
+*.apk
+bin/
+dl/
