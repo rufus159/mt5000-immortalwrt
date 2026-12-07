@@ -1,10 +1,37 @@
 From: rufus159 <rufus159@users.noreply.github.com>
-Subject: net: dsa: rtl8366ub: implement get_stats64 for per-port counters (25.12)
+Subject: [PATCH] net: dsa: rtl8366ub: implement get_stats64 for per-port counters
 
+The driver provides get_ethtool_stats() but leaves the get_stats64
+callback unset, so every userspace counter read
+(/sys/class/net/lanN/statistics/*, ifconfig, LuCI status page) falls
+back to the DSA core default and reports the conduit interface
+aggregate for all user ports.
+
+On GL-MT5000 this shows as lan1 carrying the whole bridge traffic while
+lan2 reports a few kilobytes, even though ethtool -S lan2 (the path
+that does reach rtl8366ub_mib_get_stats()) shows multi-gigabyte
+counters.  Physical forwarding is correct; only accounting is wrong.
+
+Add rtl8366ub_sw_get_stats64(), which reads the MIB array and maps the
+slots onto rtnl_link_stats64, and wire it into dsa_switch_ops.  The
+RTL_MIB_* indices mirror rtl8366ub_mibs[] in rtl8366ub_mib.c in both
+order and length (17 entries).
+
+Signed-off-by: rufus159 <rufus159@users.noreply.github.com>
+---
+git : warning: in the working copy of 'drivers/net/dsa/realtek/rtl8366ub_dsa.c', LF will be replaced by CRLF the next t
+ime Git touches it
+所在位置 行:6 字符: 1
++ git diff -- drivers/net/dsa/realtek/rtl8366ub_dsa.c > "$T\_stats.diff ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: in the... Git touches it:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
 diff --git a/drivers/net/dsa/realtek/rtl8366ub_dsa.c b/drivers/net/dsa/realtek/rtl8366ub_dsa.c
+index e7f9420..011ede4 100644
 --- a/drivers/net/dsa/realtek/rtl8366ub_dsa.c
 +++ b/drivers/net/dsa/realtek/rtl8366ub_dsa.c
-@@ -826,6 +826,55 @@
+@@ -879,6 +879,62 @@ static const struct phylink_mac_ops rtl8366ub_phylink_mac_ops = {
  	.mac_link_up = rtl8366ub_sw_phylink_mac_link_up,
  };
  
@@ -30,6 +57,13 @@ diff --git a/drivers/net/dsa/realtek/rtl8366ub_dsa.c b/drivers/net/dsa/realtek/r
 +	RTL_MIB_MAX,
 +};
 +
++/*
++ * The driver provides get_ethtool_stats() but leaves get_stats64 unset, so
++ * every userspace counter read (/sys/class/net/lanN/statistics/*, ifconfig,
++ * LuCI status page) falls back to the DSA core default and reports the
++ * conduit interface aggregate for all user ports.  Feed the hardware MIB
++ * counters instead so per-port accounting matches ethtool -S.
++ */
 +static void rtl8366ub_sw_get_stats64(struct dsa_switch *ds, int port,
 +				     struct rtnl_link_stats64 *s)
 +{
@@ -60,7 +94,7 @@ diff --git a/drivers/net/dsa/realtek/rtl8366ub_dsa.c b/drivers/net/dsa/realtek/r
  static const struct dsa_switch_ops rtl8366ub_switch_ops = {
  	.get_tag_protocol = rtl8366ub_sw_get_tag_protocol,
  	.setup = rtl8366ub_sw_setup,
-@@ -834,6 +883,7 @@
+@@ -887,6 +943,7 @@ static const struct dsa_switch_ops rtl8366ub_switch_ops = {
  	.phy_read = rtl8366ub_sw_phy_read,
  	.phy_write = rtl8366ub_sw_phy_write,
  	.get_ethtool_stats = rtl8366ub_sw_get_ethtool_stats,

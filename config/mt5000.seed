@@ -1,5 +1,5 @@
-# GL-MT5000 build seed -- ImmortalWrt 25.12 (Linux 6.12) adaptation
-# Baseline commit: 7e9c221aed5a738a24d2665dc80184a84c9ec595
+# GL-MT5000 build seed -- ImmortalWrt master (Linux 6.18)
+# Baseline: ImmortalWrt master @ 4765b65762 (Linux 6.18.60); see README for the upstream PR driver source
 # Reference device: GL-MT3600BE (same MT7987A SoC)
 # NOTE: run apply-patches.sh first, then copy this seed to .config and `make defconfig`
 CONFIG_TARGET_mediatek=y
@@ -104,3 +104,4 @@ CONFIG_USE_LLVM_HOST=y
 CONFIG_KERNEL_DEBUG_INFO_BTF=y
 # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
 CONFIG_KERNEL_DEBUG_INFO_DWARF4=y
+

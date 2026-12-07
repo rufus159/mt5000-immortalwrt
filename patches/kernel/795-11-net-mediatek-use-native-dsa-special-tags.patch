@@ -1,4 +1,4 @@
-From eafa7cb1c902858b6e4cfb2b92d837458b4e935e Mon Sep 17 00:00:00 2001
+From fb4b9fe4cb0e8a51055711d4400ef94ac9bb3e7b Mon Sep 17 00:00:00 2001
 From: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 Date: Thu, 5 Nov 2026 15:34:44 +0800
 Subject: [PATCH] net: mediatek: limit special-tag handling to the native MTK
@@ -16,26 +16,33 @@ This also changes non-MTK-tagged MediaTek systems such as MT7622/MT7981
 with RTL8365MB and MT7988 with MxL86282; their frames are no longer
 interpreted as native MTK tags. Native MTK DSA keeps its existing mode.
 
-Declare the shared helper before its first TX-path call; its definition
-remains below the GDMA setup.
+Move mtk_uses_dsa() above its first TX-path caller.
 
 Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 ---
- drivers/net/ethernet/mediatek/mtk_eth_soc.c | 8 +++++---
- 1 file changed, 5 insertions(+), 3 deletions(-)
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c | 26 ++++++++++-----------
+ 1 file changed, 13 insertions(+), 13 deletions(-)
 
 --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
 +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
-@@ -38,6 +38,8 @@
- #include "mtk_eth_soc.h"
- #include "mtk_wed.h"
+@@ -1540,6 +1540,16 @@ static void mtk_tx_set_dma_desc_v1(struc
+ 	WRITE_ONCE(desc->txd4, data);
+ }
  
-+static bool mtk_uses_dsa(struct net_device *dev);
++static bool mtk_uses_dsa(struct net_device *dev)
++{
++#if IS_ENABLED(CONFIG_NET_DSA)
++	return netdev_uses_dsa(dev) &&
++	       dev->dsa_ptr->tag_ops->proto == DSA_TAG_PROTO_MTK;
++#else
++	return false;
++#endif
++}
 +
- static int mtk_msg_level = -1;
- module_param_named(msg_level, mtk_msg_level, int, 0);
- MODULE_PARM_DESC(msg_level, "Message level (-1=defaults,0=none,...,16=all)");
-@@ -1582,7 +1584,7 @@ static void mtk_tx_set_dma_desc_v2(struc
+ static void mtk_tx_set_dma_desc_v2(struct net_device *dev, void *txd,
+ 				   struct mtk_tx_dma_desc_info *info)
+ {
+@@ -1582,7 +1592,7 @@ static void mtk_tx_set_dma_desc_v2(struc
  		/* tx checksum offload */
  		if (info->csum)
  			data |= TX_DMA_CHKSUM_V2;
@@ -44,7 +51,7 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
  			data |= TX_DMA_SPTAG_V3;
  	}
  	WRITE_ONCE(desc->txd5, data);
-@@ -3749,14 +3751,14 @@ static void mtk_gdm_config(struct mtk_et
+@@ -3749,30 +3759,20 @@ static void mtk_gdm_config(struct mtk_et
  	val = mtk_r32(eth, MTK_GDMA_FWD_CFG(id));
  
  	/* default setup the forward port to send frame to PDMA */
@@ -61,3 +68,19 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
  		val |= MTK_GDMA_SPECIAL_TAG;
  
  	mtk_w32(eth, val, MTK_GDMA_FWD_CFG(id));
+ }
+ 
+ 
+-static bool mtk_uses_dsa(struct net_device *dev)
+-{
+-#if IS_ENABLED(CONFIG_NET_DSA)
+-	return netdev_uses_dsa(dev) &&
+-	       dev->dsa_ptr->tag_ops->proto == DSA_TAG_PROTO_MTK;
+-#else
+-	return false;
+-#endif
+-}
+-
+ /*
+  * Recompute the per-conduit DSA user-port queue map.  Each conduit's mac
+  * gets a queue base (queues 0..MTK_MAX_DEVS-1 are reserved for non-DSA

@@ -1,0 +1,46 @@
+From: rufus159 <rufus159@users.noreply.github.com>
+Subject: [PATCH] net: dsa: rtl8366ub: implement port_max_mtu
+
+Without port_max_mtu the DSA core keeps the default ceiling and user
+ports are pinned at MTU 1500, so "ip link set lan1 mtu 2000" fails with
+SIOCSIFMTU: Invalid argument even though the conduit supports 2030.
+
+Advertise 9000 and let the core clamp to the conduit MTU.
+
+Signed-off-by: rufus159 <rufus159@users.noreply.github.com>
+---
+git : warning: in the working copy of 'drivers/net/dsa/realtek/rtl8366ub_dsa.c', LF will be replaced by CRLF the next t
+ime Git touches it
+所在位置 行:6 字符: 1
++ git diff -- drivers/net/dsa/realtek/rtl8366ub_dsa.c > "$T\_mtu.diff"  ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: in the... Git touches it:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+diff --git a/drivers/net/dsa/realtek/rtl8366ub_dsa.c b/drivers/net/dsa/realtek/rtl8366ub_dsa.c
+index 011ede4..ec90412 100644
+--- a/drivers/net/dsa/realtek/rtl8366ub_dsa.c
++++ b/drivers/net/dsa/realtek/rtl8366ub_dsa.c
+@@ -935,6 +935,14 @@ static void rtl8366ub_sw_get_stats64(struct dsa_switch *ds, int port,
+ 	s->tx_dropped = data[RTL_MIB_IFOUTDISCARDS];
+ }
+ 
++static int rtl8366ub_sw_port_max_mtu(struct dsa_switch *ds, int port)
++{
++	/* The switch passes any frame the MAC accepts; the real ceiling is
++	 * the conduit MTU, which DSA clamps on its side.  Advertise 9000 so
++	 * lan1/lan2 can be raised, and let the core keep it sane.
++	 */
++	return 9000;
++}
+ static const struct dsa_switch_ops rtl8366ub_switch_ops = {
+ 	.get_tag_protocol = rtl8366ub_sw_get_tag_protocol,
+ 	.setup = rtl8366ub_sw_setup,
+@@ -962,6 +970,7 @@ static const struct dsa_switch_ops rtl8366ub_switch_ops = {
+ 	.tag_8021q_vlan_add = rtl8366ub_tag_8021q_vlan_add,
+ 	.tag_8021q_vlan_del = rtl8366ub_tag_8021q_vlan_del,
+ 	.phylink_get_caps = rtl8366ub_sw_phylink_get_caps,
++	.port_max_mtu = rtl8366ub_sw_port_max_mtu,
+ };
+ 
+ static int rtl8366ub_mdio_probe(struct mdio_device *mdiodev)

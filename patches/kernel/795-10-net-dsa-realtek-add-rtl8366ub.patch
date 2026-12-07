@@ -1,43 +1,45 @@
-From 7ab57b1cc7cdd82385e12eb17f829f3f78612976 Mon Sep 17 00:00:00 2001
+From 1df9f0347d9a736e6a54687de5e2be60950801f9 Mon Sep 17 00:00:00 2001
 From: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 Date: Thu, 5 Nov 2026 15:04:26 +0800
 Subject: [PATCH] net: dsa: realtek: add RTL8366UB with 802.1Q tagging
 
-Add the RTL8366UB MDIO switch driver and dedicated 802.1Q DSA tagger.
-Validate business VLAN membership on direct user-port TX and start with
-empty VLAN defaults until DSA installs port membership.
+Add the RTL8366UB MDIO switch driver and dedicated DSA tagger.
+Use an outer management S-tag on the CPU link, preserving customer
+VLAN headers independently of bridge VLAN filtering. Configure per-port
+CVLAN ingress and egress filtering and retain bridge port isolation.
 
-Use native source/destination port tags for BPDU and IGMP/MLD control
-frames while retaining VLAN tags for PPE-compatible data. Reset the MAC
-header after stripping a native tag, before inspecting an in-band VLAN.
+Keep standalone management VIDs when ports join a bridge. Use those
+VIDs for directed user-port transmission, and a shared VID only for
+bridge TX forwarding offload. Native port tags identify trapped BPDU
+and IGMP/MLD frames and keep control transmission port-specific.
 
 Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 ---
- drivers/net/dsa/realtek/Kconfig            |   7 +
- drivers/net/dsa/realtek/Makefile           |  13 +
- drivers/net/dsa/realtek/rtl8366ub_core.c   |  67 ++
- drivers/net/dsa/realtek/rtl8366ub_cpu.c    | 279 ++++++
- drivers/net/dsa/realtek/rtl8366ub_dsa.c    | 952 +++++++++++++++++++++
- drivers/net/dsa/realtek/rtl8366ub_dsa.h    | 100 +++
- drivers/net/dsa/realtek/rtl8366ub_init.c   | 302 +++++++
- drivers/net/dsa/realtek/rtl8366ub_init.h   |   9 +
- drivers/net/dsa/realtek/rtl8366ub_l2.c     | 304 +++++++
- drivers/net/dsa/realtek/rtl8366ub_l2.h     |  32 +
- drivers/net/dsa/realtek/rtl8366ub_mib.c    | 105 +++
- drivers/net/dsa/realtek/rtl8366ub_mib.h    |  13 +
- drivers/net/dsa/realtek/rtl8366ub_phy.c    | 213 +++++
- drivers/net/dsa/realtek/rtl8366ub_port.c   | 239 ++++++
- drivers/net/dsa/realtek/rtl8366ub_reg.c    |  71 ++
- drivers/net/dsa/realtek/rtl8366ub_reg.h    |  12 +
- drivers/net/dsa/realtek/rtl8366ub_switch.c | 455 ++++++++++
- drivers/net/dsa/realtek/rtl8366ub_table.c  | 111 +++
- drivers/net/dsa/realtek/rtl8366ub_table.h  |  29 +
- include/net/dsa.h                          |   2 +
- net/dsa/Kconfig                            |   8 +
- net/dsa/Makefile                           |   1 +
- net/dsa/tag_8021q.c                        |  24 +-
- net/dsa/tag_rtl8366ub_8021q.c              | 268 ++++++
- 24 files changed, 3613 insertions(+), 3 deletions(-)
+ drivers/net/dsa/realtek/Kconfig            |    7 +
+ drivers/net/dsa/realtek/Makefile           |   13 +
+ drivers/net/dsa/realtek/rtl8366ub_core.c   |   67 ++
+ drivers/net/dsa/realtek/rtl8366ub_cpu.c    |  279 ++++++
+ drivers/net/dsa/realtek/rtl8366ub_dsa.c    | 1005 ++++++++++++++++++++
+ drivers/net/dsa/realtek/rtl8366ub_dsa.h    |  104 ++
+ drivers/net/dsa/realtek/rtl8366ub_init.c   |  302 ++++++
+ drivers/net/dsa/realtek/rtl8366ub_init.h   |    9 +
+ drivers/net/dsa/realtek/rtl8366ub_l2.c     |  304 ++++++
+ drivers/net/dsa/realtek/rtl8366ub_l2.h     |   32 +
+ drivers/net/dsa/realtek/rtl8366ub_mib.c    |  105 ++
+ drivers/net/dsa/realtek/rtl8366ub_mib.h    |   13 +
+ drivers/net/dsa/realtek/rtl8366ub_phy.c    |  213 +++++
+ drivers/net/dsa/realtek/rtl8366ub_port.c   |  239 +++++
+ drivers/net/dsa/realtek/rtl8366ub_reg.c    |   71 ++
+ drivers/net/dsa/realtek/rtl8366ub_reg.h    |   12 +
+ drivers/net/dsa/realtek/rtl8366ub_switch.c |  574 +++++++++++
+ drivers/net/dsa/realtek/rtl8366ub_table.c  |  111 +++
+ drivers/net/dsa/realtek/rtl8366ub_table.h  |   29 +
+ include/net/dsa.h                          |    4 +
+ net/dsa/Kconfig                            |    8 +
+ net/dsa/Makefile                           |    1 +
+ net/dsa/tag_8021q.c                        |   56 +-
+ net/dsa/tag_rtl8366ub_8021q.c              |  297 ++++++
+ 24 files changed, 3846 insertions(+), 9 deletions(-)
  create mode 100644 drivers/net/dsa/realtek/rtl8366ub_core.c
  create mode 100644 drivers/net/dsa/realtek/rtl8366ub_cpu.c
  create mode 100644 drivers/net/dsa/realtek/rtl8366ub_dsa.c
@@ -75,8 +77,10 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
  	depends on (LEDS_CLASS=y || LEDS_CLASS=NET_DSA_REALTEK_RTL8366RB)
 --- a/drivers/net/dsa/realtek/Makefile
 +++ b/drivers/net/dsa/realtek/Makefile
-@@ -18,1 +18,14 @@
- obj-$(CONFIG_NET_DSA_REALTEK_RTL8365MB) += rtl8365mb.o
+@@ -21,3 +21,16 @@ rtl8365mb-objs := rtl8365mb_main.o \
+ 		  rtl8365mb_vlan.o \
+ 		  rtl8365mb_l2.o \
+ # end of rtl8365mb-objs
 +
 +obj-$(CONFIG_NET_DSA_REALTEK_RTL8366UB) += rtl8366ub.o
 +rtl8366ub-objs := rtl8366ub_reg.o \
@@ -444,7 +448,7 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +}
 --- /dev/null
 +++ b/drivers/net/dsa/realtek/rtl8366ub_dsa.c
-@@ -0,0 +1,952 @@
+@@ -0,0 +1,1005 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * This is a sparsely documented chip, the only viable documentation seems
@@ -514,7 +518,7 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +		vid = p->pvid;
 +	} else {
 +		configured = p->tag_pvid_configured;
-+		vid = p->tag_pvid;
++		vid = 0;
 +	}
 +
 +	if (!configured) {
@@ -563,6 +567,9 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +
 +	vlan.member |= bit;
 +	vlan.ivl = true;
++	if (dsa_is_user_port(ds, port))
++		vlan.svlan_ivl = vid == dsa_tag_8021q_standalone_vid(dsa_to_port(ds, port)) ||
++				  !dsa_port_is_vlan_filtering(dsa_to_port(ds, port));
 +	if (flags & BRIDGE_VLAN_INFO_UNTAGGED)
 +		vlan.untag |= bit;
 +	else
@@ -584,11 +591,15 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +		priv->ports[port].tag_pvid = vid;
 +		priv->ports[port].tag_pvid_configured = true;
 +
-+		if (!dsa_port_is_vlan_filtering(dsa_to_port(ds, port)))
++		ret = rtl8366ub_vlan_set_svid(priv, port, vid);
++		if (!ret && !dsa_port_is_vlan_filtering(dsa_to_port(ds, port)))
 +			ret = rtl8366ub_vlan_commit_pvid(priv, port, false);
 +		if (ret) {
 +			priv->ports[port].tag_pvid = old_tag_pvid;
 +			priv->ports[port].tag_pvid_configured = old_tag_pvid_configured;
++			rtl8366ub_vlan_set_svid(priv, port, old_tag_pvid);
++			if (!dsa_port_is_vlan_filtering(dsa_to_port(ds, port)))
++				rtl8366ub_vlan_commit_pvid(priv, port, false);
 +			rtl8366ub_vlan_set(priv, vid, &original);
 +		}
 +	}
@@ -629,11 +640,15 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +		priv->ports[port].tag_pvid = 0;
 +		priv->ports[port].tag_pvid_configured = false;
 +
-+		if (!dsa_port_is_vlan_filtering(dsa_to_port(ds, port)))
++		ret = rtl8366ub_vlan_set_svid(priv, port, 0);
++		if (!ret && !dsa_port_is_vlan_filtering(dsa_to_port(ds, port)))
 +			ret = rtl8366ub_vlan_commit_pvid(priv, port, false);
 +		if (ret) {
 +			priv->ports[port].tag_pvid = old_tag_pvid;
 +			priv->ports[port].tag_pvid_configured = old_tag_pvid_configured;
++			rtl8366ub_vlan_set_svid(priv, port, old_tag_pvid);
++			if (!dsa_port_is_vlan_filtering(dsa_to_port(ds, port)))
++				rtl8366ub_vlan_commit_pvid(priv, port, false);
 +			rtl8366ub_vlan_set(priv, vid, &original);
 +		}
 +	}
@@ -733,13 +748,21 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +		return dev_err_probe(priv->dev, ret, "failed to read CPU VLAN egress mode\n");
 +	dev_info(priv->dev, "CPU VLAN egress mode: %u\n", egress_mode);
 +
++	/* Install user-port defaults after clearing CPU egress overrides:
++	 * unaware ports need their transparency bits on the CPU destination.
++	 */
 +	for (i = 0; i < RTL8366UB_NUM_PORTS; i++) {
++		ret = rtl8366ub_vlan_port_filtering(priv, i, false);
++		if (ret)
++			return dev_err_probe(priv->dev, ret,
++					     "failed to configure VLAN defaults on port %d\n", i);
 +		ret = rtl8366ub_port_set_enabled(priv, i, true);
 +		if (ret)
 +			return dev_err_probe(priv->dev, ret, "failed to enable PHY on port %d\n",
 +					     i);
 +	}
 +
++	ds->tag_8021q_keep_standalone = true;
 +	ds->max_num_bridges = DSA_TAG_8021Q_MAX_NUM_BRIDGES;
 +	ds->fdb_isolation = true;
 +	rtnl_lock();
@@ -1083,15 +1106,49 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +					    struct netlink_ext_ack *extack)
 +{
 +	struct rtl8366ub_priv *priv = ds->priv;
-+	int ret;
++	struct rtl8366ub_port *p;
++	struct rtl8366ub_vlan saved[2], entry;
++	u16 vids[2];
++	int count = 1, ret, i;
 +
 +	if (!dsa_is_user_port(ds, port))
 +		return 0;
 +
++	p = &priv->ports[port];
++	vids[0] = dsa_tag_8021q_standalone_vid(dsa_to_port(ds, port));
 +	mutex_lock(&priv->reg_mutex);
++	if (p->tag_pvid_configured && p->tag_pvid != vids[0])
++		vids[count++] = p->tag_pvid;
++	for (i = 0; i < count; i++) {
++		ret = rtl8366ub_vlan_get(priv, vids[i], &saved[i]);
++		if (ret)
++			goto out;
++	}
++	ret = rtl8366ub_vlan_port_filtering(priv, port, vlan_filtering);
++	if (ret)
++		goto out;
++	for (i = 0; i < count; i++) {
++		entry = saved[i];
++		/* Unaware bridges learn in their management SVID. Aware
++		 * bridges instead keep the customer VID as the learning key.
++		 */
++		entry.svlan_ivl = i == 0 || !vlan_filtering;
++		ret = rtl8366ub_vlan_set(priv, vids[i], &entry);
++		if (ret)
++			goto rollback;
++	}
 +	ret = rtl8366ub_vlan_commit_pvid(priv, port, vlan_filtering);
++	if (ret)
++		goto rollback;
++	p->vlan_filtering = vlan_filtering;
++	goto out;
++rollback:
++	for (i = 0; i < count; i++)
++		rtl8366ub_vlan_set(priv, vids[i], &saved[i]);
++	rtl8366ub_vlan_port_filtering(priv, port, p->vlan_filtering);
++	rtl8366ub_vlan_commit_pvid(priv, port, p->vlan_filtering);
++out:
 +	mutex_unlock(&priv->reg_mutex);
-+
 +	return ret;
 +}
 +
@@ -1399,7 +1456,7 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/net/dsa/realtek/rtl8366ub_dsa.h
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,104 @@
 +#ifndef __RTL8366_DSA_H__
 +#define __RTL8366_DSA_H__
 +
@@ -1425,6 +1482,7 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +	u16 tag_pvid;
 +	bool pvid_configured;
 +	bool tag_pvid_configured;
++	bool vlan_filtering;
 +};
 +
 +enum rtl8366ub_port_type {
@@ -1480,6 +1538,7 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +	u8 untag;
 +	u8 fid_msti;
 +	bool ivl;
++	bool svlan_ivl;
 +};
 +
 +int rtl8366ub_switch_init(struct rtl8366ub_priv *priv);
@@ -1488,6 +1547,8 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +int rtl8366ub_stp_state_set(struct rtl8366ub_priv *priv, int port, u8 state);
 +int rtl8366ub_vlan_get(struct rtl8366ub_priv *priv, u16 vid, struct rtl8366ub_vlan *vlan);
 +int rtl8366ub_vlan_set(struct rtl8366ub_priv *priv, u16 vid, const struct rtl8366ub_vlan *vlan);
++int rtl8366ub_vlan_set_svid(struct rtl8366ub_priv *priv, int port, u16 vid);
++int rtl8366ub_vlan_port_filtering(struct rtl8366ub_priv *priv, int port, bool enabled);
 +int rtl8366ub_vlan_set_pvid(struct rtl8366ub_priv *priv, int port, u16 vid);
 +int rtl8366ub_vlan_get_pvid(struct rtl8366ub_priv *priv, int port, u16 *vid);
 +int rtl8366ub_vlan_set_accept_tagged_only(struct rtl8366ub_priv *priv, int port, bool tagged_only);
@@ -2832,10 +2893,11 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +#endif
 --- /dev/null
 +++ b/drivers/net/dsa/realtek/rtl8366ub_switch.c
-@@ -0,0 +1,455 @@
+@@ -0,0 +1,574 @@
 +// SPDX-License-Identifier: GPL-2.0
 +
 +#include <linux/bitfield.h>
++#include <linux/if_vlan.h>
 +#include <linux/errno.h>
 +#include <linux/kernel.h>
 +
@@ -2856,10 +2918,17 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +#define RTL8366UB_VLAN_CTRL_REG 0x3080
 +#define RTL8366UB_VLAN_FILTERING BIT(0)
 +#define RTL8366UB_VLAN_INGRESS_REG 0x3082
++#define RTL8366UB_SVLAN_TPID_REG 0x25e8
++#define RTL8366UB_SVLAN_UPLINK_REG 0x264e
++#define RTL8366UB_SVLAN_PVID_BASE 0x37e0
++#define RTL8366UB_SVLAN_CTRL_REG 0x37f0
++#define RTL8366UB_SVLAN_UNASSIGNED BIT(6)
++#define RTL8366UB_SVLAN_UNTAGGED GENMASK(3, 2)
 +#define RTL8366UB_VLAN_EGRESS_MODE_BASE 0x1fbe
 +#define RTL8366UB_VLAN_EGRESS_MODE_STRIDE 0x80
 +#define RTL8366UB_VLAN_EGRESS_MODE_MASK GENMASK(1, 0)
 +#define RTL8366UB_VLAN_EGRESS_ORIGINAL 0
++#define RTL8366UB_VLAN_EGRESS_REAL_KEEP 3
 +#define RTL8366UB_VLAN_EGRESS_KEEP_BASE 0x2ac2
 +#define RTL8366UB_VLAN_EGRESS_TRANS_BASE 0x3140
 +#define RTL8366UB_VLAN_EGRESS_PORT_MASK GENMASK(7, 0)
@@ -3026,6 +3095,7 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +	vlan->untag = data[0] >> 8;
 +	vlan->fid_msti = data[1] & 0x7;
 +	vlan->ivl = !!(data[1] & BIT(4));
++	vlan->svlan_ivl = !!(data[1] & BIT(3));
 +
 +	return 0;
 +}
@@ -3039,9 +3109,91 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +		return -EINVAL;
 +
 +	data[0] = vlan->member | vlan->untag << 8;
-+	data[1] = vlan->fid_msti | (vlan->ivl ? BIT(4) : 0);
++	data[1] = vlan->fid_msti | (vlan->ivl ? BIT(4) : 0) |
++		  (vlan->svlan_ivl ? BIT(3) : 0);
 +
 +	return rtl8366ub_table_xfer(priv, true, vid, data, ARRAY_SIZE(data));
++}
++
++int rtl8366ub_vlan_set_svid(struct rtl8366ub_priv *priv, int port, u16 vid)
++{
++	int physical = rtl8366ub_port_to_phys(port);
++
++	if (physical < 0 || vid > VLAN_VID_MASK)
++		return -EINVAL;
++
++	return rtl8366ub_switch_update_bits(priv, RTL8366UB_SVLAN_PVID_BASE + physical * 2,
++					    RTL8366UB_VLAN_PVID_MASK, vid);
++}
++
++/* CVLAN filtering is per ingress port. The transparent matrix bypasses
++ * egress membership checks, while the port isolation matrix still limits
++ * forwarding to the bridge. SVLAN membership protects the CPU link.
++ */
++int rtl8366ub_vlan_port_filtering(struct rtl8366ub_priv *priv, int port, bool enabled)
++{
++	const struct rtl8366ub_port_info *info;
++	u16 old_trans[RTL8366UB_MAX_LOGICAL_PORT + 1];
++	u16 old_ingress, old_mode, reg, value;
++	int physical = rtl8366ub_port_to_phys(port);
++	int cpu = rtl8366ub_port_to_phys(priv->cpu_port);
++	int ret, i;
++
++	if (physical < 0 || cpu < 0)
++		return -EINVAL;
++
++	ret = rtl8366ub_reg_read(priv, RTL8366UB_VLAN_INGRESS_REG, &old_ingress);
++	if (ret)
++		return ret;
++	reg = RTL8366UB_VLAN_EGRESS_MODE_BASE + physical * RTL8366UB_VLAN_EGRESS_MODE_STRIDE;
++	ret = rtl8366ub_reg_read(priv, reg, &old_mode);
++	if (ret)
++		return ret;
++	for (i = 0; i <= RTL8366UB_MAX_LOGICAL_PORT; i++) {
++		info = rtl8366ub_get_port_info(i);
++		if (!info)
++			continue;
++		ret = rtl8366ub_reg_read(priv, RTL8366UB_VLAN_EGRESS_TRANS_BASE +
++					info->physical_port * 2, &old_trans[i]);
++		if (ret)
++			return ret;
++	}
++
++	value = enabled ? old_ingress | BIT(physical) : old_ingress & ~BIT(physical);
++	ret = rtl8366ub_reg_write(priv, RTL8366UB_VLAN_INGRESS_REG, value);
++	if (ret)
++		goto rollback;
++	for (i = 0; i <= RTL8366UB_MAX_LOGICAL_PORT; i++) {
++		info = rtl8366ub_get_port_info(i);
++		if (!info)
++			continue;
++		value = enabled ? old_trans[i] & ~BIT(physical) : old_trans[i] | BIT(physical);
++		/* CPU-originated frames also preserve customer tags on an
++		 * unaware destination, and obey CVLAN membership otherwise.
++		 */
++		if (i == port)
++			value = enabled ? value & ~BIT(cpu) : value | BIT(cpu);
++		ret = rtl8366ub_reg_write(priv, RTL8366UB_VLAN_EGRESS_TRANS_BASE +
++					 info->physical_port * 2, value);
++		if (ret)
++			goto rollback;
++	}
++	value = old_mode & ~RTL8366UB_VLAN_EGRESS_MODE_MASK;
++	if (!enabled)
++		value |= RTL8366UB_VLAN_EGRESS_REAL_KEEP;
++	ret = rtl8366ub_reg_write(priv, reg, value);
++	if (!ret)
++		return 0;
++rollback:
++	for (i = 0; i <= RTL8366UB_MAX_LOGICAL_PORT; i++) {
++		info = rtl8366ub_get_port_info(i);
++		if (info)
++			rtl8366ub_reg_write(priv, RTL8366UB_VLAN_EGRESS_TRANS_BASE +
++					   info->physical_port * 2, old_trans[i]);
++	}
++	rtl8366ub_reg_write(priv, reg, old_mode);
++	rtl8366ub_reg_write(priv, RTL8366UB_VLAN_INGRESS_REG, old_ingress);
++	return ret;
 +}
 +
 +int rtl8366ub_vlan_set_pvid(struct rtl8366ub_priv *priv, int port, u16 vid)
@@ -3261,7 +3413,11 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +	for (port = 0; port <= RTL8366UB_MAX_LOGICAL_PORT; port++) {
 +		if (!rtl8366ub_get_port_info(port))
 +			continue;
-+		ret = rtl8366ub_vlan_set_accept_tagged_only(priv, port, true);
++		/* The CPU S-tag is removed before CVLAN admission. Its payload
++		 * may be untagged, even though the CPU link uses a management tag.
++		 */
++		ret = rtl8366ub_vlan_set_accept_tagged_only(priv, port,
++							port != priv->cpu_port);
 +		if (ret)
 +			return ret;
 +		ret = rtl8366ub_vlan_set_pvid(priv, port, 0);
@@ -3282,6 +3438,30 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +	if (ret)
 +		return ret;
 +
++	/* Only the CPU link is an S-tag uplink. Customer ports assign
++	 * their DSA SVID without consuming or replacing a customer tag.
++	 * Use the same TPID as tag_8021q; the uplink role distinguishes
++	 * this outer management tag from customer tags on user ports.
++	 */
++	ret = rtl8366ub_reg_write(priv, RTL8366UB_SVLAN_TPID_REG, ETH_P_8021Q);
++	if (ret)
++		return ret;
++	ret = rtl8366ub_reg_write(priv, RTL8366UB_SVLAN_UPLINK_REG,
++				 BIT(rtl8366ub_port_to_phys(priv->cpu_port)));
++	if (ret)
++		return ret;
++	ret = rtl8366ub_switch_update_bits(priv, RTL8366UB_SVLAN_CTRL_REG,
++					  RTL8366UB_SVLAN_UNASSIGNED |
++					  RTL8366UB_SVLAN_UNTAGGED, 0);
++	if (ret)
++		return ret;
++	/* The service VLAN selects the CPU destination; only user ports
++	 * apply customer VLAN ingress membership checks.
++	 */
++	ret = rtl8366ub_switch_update_bits(priv, RTL8366UB_VLAN_INGRESS_REG,
++					  BIT(rtl8366ub_port_to_phys(priv->cpu_port)), 0);
++	if (ret)
++		return ret;
 +	ret = rtl8366ub_vlan_disable_leaky(priv);
 +	if (ret)
 +		return ret;
@@ -3436,26 +3616,36 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +#endif
 --- a/include/net/dsa.h
 +++ b/include/net/dsa.h
-@@ -55,6 +55,7 @@
+@@ -55,6 +55,7 @@ struct tc_action;
  #define DSA_TAG_PROTO_LAN937X_VALUE		27
  #define DSA_TAG_PROTO_VSC73XX_8021Q_VALUE	28
  #define DSA_TAG_PROTO_BRCM_LEGACY_FCS_VALUE	29
 +#define DSA_TAG_PROTO_RTL8366UB_8021Q_VALUE	200
- 
- enum dsa_tag_protocol {
- 	DSA_TAG_PROTO_NONE		= DSA_TAG_PROTO_NONE_VALUE,
-@@ -87,6 +88,7 @@
+ #define DSA_TAG_PROTO_MXL862_VALUE		30
+ #define DSA_TAG_PROTO_MXL862_8021Q_VALUE	31
+ #define DSA_TAG_PROTO_YT921X_VALUE		32
+@@ -90,6 +91,7 @@ enum dsa_tag_protocol {
  	DSA_TAG_PROTO_RZN1_A5PSW	= DSA_TAG_PROTO_RZN1_A5PSW_VALUE,
  	DSA_TAG_PROTO_LAN937X		= DSA_TAG_PROTO_LAN937X_VALUE,
  	DSA_TAG_PROTO_VSC73XX_8021Q	= DSA_TAG_PROTO_VSC73XX_8021Q_VALUE,
 +	DSA_TAG_PROTO_RTL8366UB_8021Q	= DSA_TAG_PROTO_RTL8366UB_8021Q_VALUE,
- };
+ 	DSA_TAG_PROTO_MXL862		= DSA_TAG_PROTO_MXL862_VALUE,
+ 	DSA_TAG_PROTO_MXL862_8021Q	= DSA_TAG_PROTO_MXL862_8021Q_VALUE,
+ 	DSA_TAG_PROTO_YT921X		= DSA_TAG_PROTO_YT921X_VALUE,
+@@ -485,6 +487,8 @@ struct dsa_switch {
  
- struct dsa_switch;
+ 	/* Storage for drivers using tag_8021q */
+ 	struct dsa_8021q_context *tag_8021q_ctx;
++	/* Retain per-port TX VLANs while also using a bridge TX VLAN. */
++	bool tag_8021q_keep_standalone;
+ 
+ 	/* devlink used to represent this switch device */
+ 	struct devlink		*devlink;
 --- a/net/dsa/Kconfig
 +++ b/net/dsa/Kconfig
-@@ -105,6 +105,14 @@ config NET_DSA_TAG_MTK
- 	  Mediatek switches.
+@@ -118,6 +118,14 @@ config NET_DSA_TAG_MXL_862XX_8021Q
+ 	  MaxLinear MxL86252 and MxL86282 switches using 802.1Q VLAN-based
+ 	  tagging instead of their native 8-byte tagging protocol.
  
 +config NET_DSA_TAG_RTL8366UB_8021Q
 +	tristate "Tag driver for GL.iNet RTL8366UB switches, using VLAN"
@@ -3468,7 +3658,6 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
  config NET_DSA_TAG_KSZ
  	tristate "Tag driver for Microchip 8795/937x/9477/9893 families of switches"
  	help
- 	  Say Y if you want to enable support for tagging frames for the
 --- a/net/dsa/Makefile
 +++ b/net/dsa/Makefile
 @@ -36,6 +36,7 @@ obj-$(CONFIG_NET_DSA_TAG_OCELOT_8021Q) +
@@ -3514,7 +3703,30 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
  }
  
  int dsa_switch_tag_8021q_vlan_del(struct dsa_switch *ds,
-@@ -398,11 +409,17 @@ static int dsa_tag_8021q_setup(struct ds
+@@ -303,7 +314,8 @@ int dsa_tag_8021q_bridge_join(struct dsa
+ 	if (err)
+ 		return err;
+ 
+-	dsa_port_tag_8021q_vlan_del(dp, standalone_vid, false);
++	if (!ds->tag_8021q_keep_standalone)
++		dsa_port_tag_8021q_vlan_del(dp, standalone_vid, false);
+ 
+ 	*tx_fwd_offload = true;
+ 
+@@ -324,7 +336,11 @@ void dsa_tag_8021q_bridge_leave(struct d
+ 	standalone_vid = dsa_tag_8021q_standalone_vid(dp);
+ 	bridge_vid = dsa_tag_8021q_bridge_vid(bridge.num);
+ 
+-	err = dsa_port_tag_8021q_vlan_add(dp, standalone_vid, false);
++	if (ds->tag_8021q_keep_standalone)
++		err = dsa_port_do_tag_8021q_vlan_add(dp, standalone_vid,
++				BRIDGE_VLAN_INFO_UNTAGGED | BRIDGE_VLAN_INFO_PVID);
++	else
++		err = dsa_port_tag_8021q_vlan_add(dp, standalone_vid, false);
+ 	if (err) {
+ 		dev_err(ds->dev,
+ 			"Failed to delete tag_8021q standalone VLAN %d from port %d: %pe\n",
+@@ -398,11 +414,17 @@ static int dsa_tag_8021q_setup(struct ds
  			dev_err(ds->dev,
  				"Failed to setup VLAN tagging for port %d: %pe\n",
  				port, ERR_PTR(err));
@@ -3533,7 +3745,7 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
  }
  
  static void dsa_tag_8021q_teardown(struct dsa_switch *ds)
-@@ -438,6 +455,7 @@ int dsa_tag_8021q_register(struct dsa_sw
+@@ -438,6 +460,7 @@ int dsa_tag_8021q_register(struct dsa_sw
  	return 0;
  
  err_free:
@@ -3541,9 +3753,53 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
  	kfree(ctx);
  	return err;
  }
+@@ -472,7 +495,7 @@ struct sk_buff *dsa_8021q_xmit(struct sk
+ EXPORT_SYMBOL_GPL(dsa_8021q_xmit);
+ 
+ static struct net_device *
+-dsa_tag_8021q_find_port_by_vbid(struct net_device *conduit, int vbid)
++dsa_tag_8021q_find_port_by_vbid(struct net_device *conduit, int vbid, int vid)
+ {
+ 	struct dsa_port *cpu_dp = conduit->dsa_ptr;
+ 	struct dsa_switch_tree *dst = cpu_dp->dst;
+@@ -492,8 +515,23 @@ dsa_tag_8021q_find_port_by_vbid(struct n
+ 		if (dp->cpu_dp != cpu_dp)
+ 			continue;
+ 
+-		if (dsa_port_bridge_num_get(dp) == vbid)
+-			return dp->user;
++		if (dsa_port_bridge_num_get(dp) != vbid)
++			continue;
++		/* An outer bridge tag may enclose a customer VLAN. Select a
++		 * member of that VLAN within the same bridge.
++		 */
++		if (vid >= 0 && br_vlan_enabled(dsa_port_bridge_dev_get(dp))) {
++			struct bridge_vlan_info vinfo;
++
++			int err;
++
++			rcu_read_lock();
++			err = br_vlan_get_info_rcu(dp->user, vid, &vinfo);
++			rcu_read_unlock();
++			if (err)
++				continue;
++		}
++		return dp->user;
+ 	}
+ 
+ 	return NULL;
+@@ -507,7 +545,7 @@ struct net_device *dsa_tag_8021q_find_us
+ 	if (source_port != -1 && switch_id != -1)
+ 		return dsa_conduit_find_user(conduit, switch_id, source_port);
+ 	else if (vbid >= 1)
+-		return dsa_tag_8021q_find_port_by_vbid(conduit, vbid);
++		return dsa_tag_8021q_find_port_by_vbid(conduit, vbid, vid);
+ 
+ 	return dsa_find_designated_bridge_port_by_vid(conduit, vid);
+ }
 --- /dev/null
 +++ b/net/dsa/tag_rtl8366ub_8021q.c
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,297 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * 802.1Q-based DSA tagger for the GL.iNet RTL8366UB switch driver
@@ -3623,6 +3879,14 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +	}
 +	if (skb->ip_summed == CHECKSUM_PARTIAL && skb_checksum_help(skb))
 +		return NULL;
++
++	/* The CPU uplink also requires the destination's management S-tag.
++	 * SVLAN removes it at the user port while the native KEEP flag
++	 * preserves any customer VLAN inside it.
++	 */
++	if (__vlan_insert_tag(skb, htons(ETH_P_8021Q), dsa_tag_8021q_standalone_vid(dp)))
++		return NULL;
++	skb->protocol = htons(ETH_P_8021Q);
 +
 +	tag[0] = htons(ETH_P_REALTEK);
 +	tag[1] = htons(FIELD_PREP(RTL8366UB_CTRL_PROTOCOL, RTL8366UB_CTRL_PROTOCOL_VALUE));
@@ -3737,15 +4001,24 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +	if (!skb->offload_fwd_mark && rtl8366ub_8021q_is_control(skb))
 +		return rtl8366ub_8021q_control_xmit(skb, netdev);
 +
-+	/* Hardware flowtable fallback transmits directly to the DSA user
-+	 * netdev and bypasses the bridge TX path, so offload_fwd_mark is not
-+	 * a reliable indication that the bridge management VID is required.
++	/* Preserve the requested user port unless the bridge delegates
++	 * replication to hardware. Its standalone SVID remains installed
++	 * after bridge join and contains only that port and the CPU.
 +	 */
-+	if (br) {
-+		if (br_vlan_enabled(br))
-+			return rtl8366ub_8021q_vlan_xmit(skb, netdev, pcp);
-+
++	if (br && br_vlan_enabled(br)) {
++		skb = rtl8366ub_8021q_vlan_xmit(skb, netdev, pcp);
++		if (!skb)
++			return NULL;
++	}
++	if (br && skb->offload_fwd_mark)
 +		tx_vid = dsa_tag_8021q_bridge_vid(dsa_port_bridge_num_get(dp));
++	/* A customer tag supplied as offload metadata belongs inside the
++	 * management tag, so materialize it before wrapping the packet.
++	 */
++	if (skb_vlan_tag_present(skb)) {
++		skb = __vlan_hwaccel_push_inside(skb);
++		if (!skb)
++			return NULL;
 +	}
 +
 +	return dsa_8021q_xmit(skb, netdev, ETH_P_8021Q, (pcp << VLAN_PRIO_SHIFT) | tx_vid);
@@ -3783,6 +4056,18 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +	else if (!trapped)
 +		return NULL;
 +
++	/* The outer S-tag identifies the bridge. Retain the inner CVLAN
++	 * and use it to choose a VLAN-aware bridge member.
++	 */
++	if (vbid > 0 && vid < 0) {
++		if (skb_vlan_tag_present(skb)) {
++			vid = skb_vlan_tag_get_id(skb);
++		} else if (eth_hdr(skb)->h_proto == htons(ETH_P_8021Q)) {
++			if (!pskb_may_pull(skb, VLAN_HLEN))
++				return NULL;
++			vid = ntohs(vlan_eth_hdr(skb)->h_vlan_TCI) & VLAN_VID_MASK;
++		}
++	}
 +	skb->dev = dsa_tag_8021q_find_user(netdev, src_port, switch_id, vid, vbid);
 +	if (!skb->dev) {
 +		dev_warn_ratelimited(&netdev->dev,
@@ -3803,7 +4088,7 @@ Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
 +	.proto = DSA_TAG_PROTO_RTL8366UB_8021Q,
 +	.xmit = rtl8366ub_8021q_xmit,
 +	.rcv = rtl8366ub_8021q_rcv,
-+	.needed_headroom = RTL8366UB_CTRL_TAG_LEN + VLAN_HLEN,
++	.needed_headroom = RTL8366UB_CTRL_TAG_LEN + 2 * VLAN_HLEN,
 +	.promisc_on_conduit = true,
 +};
 +

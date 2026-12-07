@@ -1,9 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later OR MIT */
-/*
- * Adapted for ImmortalWrt 25.12 (Linux 6.12):
- *  - LED function: free-form strings to LED_FUNCTION_* constants
- *  - All referenced SoC nodes verified present in 25.12 mt7987.dtsi
- */
+/* SPDX-License-Identifier: (GPL-2.0 OR MIT) */
 
 /dts-v1/;
 #include "mt7987a.dtsi"
@@ -28,7 +23,7 @@
 
 	chosen {
 		stdout-path = "serial0:115200n8";
-		bootargs = "console=ttyS0,115200n1 loglevel=8 log_buf_len=2M \
+		bootargs = "console=ttyS0,115200n1 loglevel=8  \
 				earlycon=uart8250,mmio32,0x11000000 \
 				root=PARTLABEL=rootfs rootwait \
 			    rootfstype=squashfs,f2fs pci=pcie_bus_perf";
@@ -60,20 +55,20 @@
 
 		led_power: led-0 {
 			color = <LED_COLOR_ID_BLUE>;
-			function = LED_FUNCTION_STATUS;
+			function = "run";
 			gpios = <&pio 44 GPIO_ACTIVE_LOW>;
 			default-state = "on";
 		};
 
 		led-1 {
 			color = <LED_COLOR_ID_WHITE>;
-			function = LED_FUNCTION_WLAN;
+			function = "system";
 			gpios = <&pio 7 GPIO_ACTIVE_LOW>;
 		};
 
 		led-2 {
 			color = <LED_COLOR_ID_WHITE>;
-			function = LED_FUNCTION_WAN;
+			function = "vpn";
 			gpios = <&pio 43 GPIO_ACTIVE_LOW>;
 		};
 	};

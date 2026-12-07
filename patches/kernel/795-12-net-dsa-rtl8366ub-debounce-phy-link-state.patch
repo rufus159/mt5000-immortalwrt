@@ -1,7 +1,22 @@
+From: rufus159 <rufus159@users.noreply.github.com>
+Subject: [PATCH] net: dsa: rtl8366ub: debounce PHY link state changes
+
+Re-read the resolved register once before accepting a link state change,
+then require RTL8366UB_LINK_DEBOUNCE consecutive poll cycles to report
+the new state.  A real cable unplug is therefore noticed at most one
+poll cycle later, while a single corrupt OCP read (P0) no longer
+propagates to netifd as a bogus carrier flip.
+
+bad_resolved counts transitions filtered by the debounce; it is an
+observability counter, not an error counter - a real unplug increments
+it once per transition, which is expected.
+
+Signed-off-by: rufus159 <rufus159@users.noreply.github.com>
+---
 diff --git a/drivers/net/dsa/realtek/rtl8366ub_dsa.h b/drivers/net/dsa/realtek/rtl8366ub_dsa.h
 --- a/drivers/net/dsa/realtek/rtl8366ub_dsa.h
 +++ b/drivers/net/dsa/realtek/rtl8366ub_dsa.h
-@@ -54,6 +54,10 @@ struct rtl8366ub_priv {
+@@ -55,6 +55,10 @@ struct rtl8366ub_priv {
  	struct mutex mib_mutex;
  
  	struct rtl8366ub_port ports[RTL8366UB_NUM_PORTS];
@@ -13,6 +28,7 @@ diff --git a/drivers/net/dsa/realtek/rtl8366ub_dsa.h b/drivers/net/dsa/realtek/r
  
  const struct rtl8366ub_port_info *rtl8366ub_get_port_info(int port);
 diff --git a/drivers/net/dsa/realtek/rtl8366ub_phy.c b/drivers/net/dsa/realtek/rtl8366ub_phy.c
+index 80f700a..6e8c321 100644
 --- a/drivers/net/dsa/realtek/rtl8366ub_phy.c
 +++ b/drivers/net/dsa/realtek/rtl8366ub_phy.c
 @@ -1,5 +1,6 @@
@@ -43,7 +59,7 @@ diff --git a/drivers/net/dsa/realtek/rtl8366ub_phy.c b/drivers/net/dsa/realtek/r
  	u16 resolved;
  	u16 bmsr;
  	u16 lpa;
-@@ -131,11 +137,50 @@ static int rtl8366ub_phy_read_status(struct phy_device *phydev)
+@@ -131,11 +137,51 @@ static int rtl8366ub_phy_read_status(struct phy_device *phydev)
  	if (!priv)
  		return -ENODEV;
  
@@ -87,6 +103,7 @@ diff --git a/drivers/net/dsa/realtek/rtl8366ub_phy.c b/drivers/net/dsa/realtek/r
 +		} else if (++priv->link_debounce[port] < RTL8366UB_LINK_DEBOUNCE) {
 +			phydev_dbg(phydev, "ignoring unconfirmed link state %d\n",
 +				   link);
++			atomic64_inc(&priv->bad_resolved);
 +			return 0;
 +		}
 +	}
