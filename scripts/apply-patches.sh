@@ -31,7 +31,7 @@ cd "$SRC"
 [ -d "target/linux/generic/pending-${KVER}" ] || \
     die "target/linux/generic/pending-${KVER} not found (this script targets Linux 6.18 / immortalwrt master)"
 
-say "[1/6] Copy exactly 5 kernel patches -> target/linux/generic/pending-${KVER}/"
+say "[1/6] Copy exactly 6 kernel patches -> target/linux/generic/pending-${KVER}/"
 # Remove stale MT5000 patches first so a re-run never leaves duplicates.
 rm -f target/linux/generic/pending-${KVER}/795-1[0-9]-*rtl8366ub*.patch \
       target/linux/generic/pending-${KVER}/795-1[0-9]-*kitsune*.patch \
@@ -41,7 +41,8 @@ for p in 795-10-net-dsa-realtek-add-rtl8366ub.patch \
          795-12-net-dsa-rtl8366ub-debounce-phy-link-state.patch \
          795-13-net-dsa-rtl8366ub-unify-indirect-access-serialization.patch \
          795-14-net-dsa-rtl8366ub-implement-get_stats64.patch \
-         795-15-net-dsa-rtl8366ub-implement-port_max_mtu.patch
+         795-15-net-dsa-rtl8366ub-implement-port_max_mtu.patch \
+         999-90-net-mediatek-rtl8366ub-ppe-offload.patch
 do
     [ -f "$HERE/patches/kernel/$p" ] || die "missing kernel patch: patches/kernel/$p"
     cp "$HERE/patches/kernel/$p" "target/linux/generic/pending-${KVER}/"

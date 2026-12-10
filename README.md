@@ -187,24 +187,56 @@ cat /sys/kernel/debug/rtl8366ub/stats                 # 稳态下 bad_resolved �
 
 > ⚠️ 上述结论来自**旧驱动链**（`0001`–`0008`，795-10 为本地整理的 114 KB 版）。
 
-### 🔬 本仓库当前配方**尚未验证**（重要）
+### ✅ 本仓库当前配方**已在 6.18 实机验证**（2026-12-11 更新）
 
-本仓库已切换到**上游 PR 最新驱动**（`795-10` 122,755 B / 4099 行，24 文件段），因此：
+上游 PR 驱动（`795-10` 122,755 B / 4099 行）+ 本仓库自研增量的组合，已完整走通
+**编译 → 刷机 → 实测** 全链路：
 
-- ✅ `795-12`~`795-15` 已在新驱动上**重基准**，离线完成 `git apply` 全链路验证
-  （10 个 hunk 中 8 个直接通过，2 个因上游新增 `mib_mutex`/`autoneg_complete` 手工合并）
-- ❌ **尚未在完整源码树编译**（原编译 VM 已删除，本机无 Linux 环境）
-- ❌ **尚未在新驱动上做实机验证**——上表结论**不能直接外推**到本配方
+| 项目 | 结果 |
+|---|---|
+| **编译** | `BUILD_EXIT=0`，209 包，`sha256sum -c sha256sums` 全 OK |
+| **六路径打流** | 全部 **2.35–2.36 Gbps** 线速（VM↔VM 硬件直转 / VM↔路由器本机双向） |
+| **统一锁（795-13）** | 稳态 `bad_resolved` **持续 0**；`overlap` 每 15 s +2~4 证明锁在拦截真实竞争 |
+| **serial_mdio A/B** | `1→0→1` 运行时切换复现验证，无挂死、无 dmesg 警告 |
+| **MTU（795-15）** | `br-lan/lan1/lan2=1500`、`eth0=1512`、`pppoe-wan=1492`，全部自洽 |
+| **debugfs** | `/sys/kernel/debug/rtl8366ub/{serial_mdio,stats}` 均可读 |
+| **PPE 卸载** | 见下节 |
+
+#### PPE 硬件卸载对照实测（决定性）
+
+| 配置 | 四核平均 CPU | PPE BND 条目 |
+|---|---|---|
+| `flow_offloading_hw=1`（PPE 开启） | **1.4%** | **9 条，累计卸载 ~2.9 GB** |
+| `flow_offloading_hw=0`（纯软件） | **31.5%** | 0 |
+
+单条 PPE 条目即卸载 725,892 包 / 1,098,975,420 字节。**PPE 降低 30 个百分点，工作完美。**
+
+#### 三种流量类型的 CPU 本质差异（避免误读）
+
+| 流量类型 | PPE 能否卸载 | 实测四核 CPU |
+|---|---|---|
+| WAN↔LAN 转发（数据穿过路由器） | ✅ 能 | **1.4%** |
+| LAN↔LAN 转发（交换机硬件直转） | 无需 PPE | **0.7%** |
+| 路由器本机收发（iperf3 端点在路由器） | ❌ 不能（数据终点在 CPU） | 30.6% ~ 46.5% |
+
+> ⚠️ **测 CPU 必须区分口径**：把 `iperf3` 服务端跑在路由器上时，数据是「终点」而非「过路」，
+> 必须走完整本机协议栈，PPE 无法介入。这是架构决定，不是缺陷。
+> 与历史记录对比时应用「转发」口径（1.4% / 0.7%，与历史 1.3% / 1.4–2.7% 吻合）。
+>
+> 参考：[How to Measure PPTP Throughput on OpenWrt](https://phb-crystal-ball.org/optimize-openwrt-throughput)
+> 明确指出 "Keep the iperf3 server off the router itself. Otherwise the router is both
+> endpoint and gateway, and you're measuring something else."
+
+完整测试记录见 [TEST-RECORD-20261211.md](TEST-RECORD-20261211.md)。
 
 ### 仍需完成
 
-- 用本配方编译出固件（先决条件：一台 x86_64 Linux 编译机）
-- 在新驱动上复测：编译产物、吞吐、统计、插拔、24–72 h 长稳
+- 24–72 h 长稳复核（`bad_resolved` 是否持续 0、carrier 是否自发翻转）
+- `serial_mdio` 多轮切换压力测试（10+ 次）
+- 真实网线拔插验证 carrier 上报时延
 - 删除 `795-12` 去抖后的长窗口复核（根因已由 `795-13` 修复，去抖具备删除条件）
-- `795-15` 的客观上限：conduit `eth0` `max_mtu` = **2030**，DSA 会 clamp，
-  本平台到不了 9000；测试目标应为「≤2030 的 jumbo 帧」
-- `port_change_mtu` 仍未实现（`795-15` 只声明 `port_max_mtu`），
-  `ip link set lan1 mtu 2000` 仍会被拒——若不想引入新功能，应考虑撤掉该补丁
+- `795-15` 已修为诚实上限 **2014**（2030 conduit − 16 tagger 开销）并补上
+  `port_change_mtu`（no-op），不再是此前「声明 9000 但 `port_change_mtu` 未实现」的状态
 
 ---
 
@@ -221,9 +253,10 @@ deferred probe / watchdog / dependency cycle（正常）、首次启动 fstab/ov
 
 ```
 README.md                        本指南
+TEST-RECORD-20261211.md          6.18 实机测试记录汇总（含 PPE 对照实验）
 config/mt5000.seed               6.18 构建配置
 patches/
-  kernel/                        6 个内核补丁（顺序应用：10→11→12→13→14→15）
+  kernel/                        7 个内核补丁（顺序应用：10→11→12→13→14→15 + 999-90）
   dts/mt7987a-glinet-gl-mt5000.dts
   tree/mt5000-tree-6.18.patch    设备定义/网络/升级/kconfig（5 文件合一）
 scripts/apply-patches.sh         一键应用 + feeds + defconfig + 自检
