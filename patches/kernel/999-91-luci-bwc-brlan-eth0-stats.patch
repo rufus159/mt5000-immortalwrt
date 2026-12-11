@@ -1,0 +1,15 @@
+--- a/feeds/luci/modules/luci-mod-status/src/luci-bwc.c
++++ b/feeds/luci/modules/luci-mod-status/src/luci-bwc.c
+@@ -522,8 +522,11 @@
+ 				{
+ 					*sysfs_stats[i].value = 0;
+ 
++					const char *stat_ifname = e->d_name;
++					if (!strcmp(e->d_name, "br-lan"))
++						stat_ifname = "eth0";
+ 					snprintf(path, sizeof(path), "/sys/class/net/%s/statistics/%s",
+-						e->d_name, sysfs_stats[i].file);
++						stat_ifname, sysfs_stats[i].file);
+ 
+ 					if ((info = fopen(path, "r")) != NULL)
+ 					{
