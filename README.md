@@ -267,3 +267,22 @@ scripts/apply-patches.sh         一键应用 + feeds + defconfig + 自检
 同代芯片去 SDK 化参考 [kubrickfr/openwrt-be9300](https://github.com/kubrickfr/openwrt-be9300)。
 
 许可证：GPL-2.0（见 [LICENSE](LICENSE)）
+
+## 固件版本状态（2026-12-12 更新）
+
+| 版本 | SHA256(前16) | 状态 |
+|---|---|---|
+| v5 历史配方 | `2798AC75DD826187` | 已验证 |
+| v7 debugfs+统一锁+MTU2014 | `DD5948D76EC532A0` | 已验证 |
+| **v8 br-lan统计修复+默认IP8.1** | **`1FE445A547436C8E`** | ⭐ **当前刷入，全项通过** |
+
+v8 新增：
+- `999-91-luci-bwc-brlan-eth0-stats.patch`：br-lan 带宽统计改读 eth0
+  （PPE 硬件卸载绕过软件桥导致 br-lan 计数接近零）
+- `999-92-lan-ip-1921688.patch`：恢复出厂默认 LAN IP = 192.168.8.1
+
+v8 实机验证：刷机（-n）→ 默认 IP 8.1 → 日志固化 → 打流 2.35 Gbps →
+PPE 卸载 CPU 2.1% → bad_resolved 全程 0 → GUI br-lan 带宽显示正常。
+详见 `v8固件实机验证报告-20261211.md`。
+
+网络说明：光猫已改为路由模式，WAN 使用 DHCP（192.168.1.2），无需 PPPoE 拨号。
