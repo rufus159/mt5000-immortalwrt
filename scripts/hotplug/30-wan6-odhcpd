@@ -1,0 +1,25 @@
+#!/bin/sh
+# /etc/hotplug.d/iface/30-wan6-odhcpd
+# wan6 拿到真实 IPv6 默认路由后再 reload odhcpd，避免启动时
+# "No default route present, setting ra_lifetime to 0" 导致 RA 被临时关闭。
+# 只在 wan6 ifup/ifupdate 触发；后台轮询最多 15 秒等待默认路由就绪。
+
+[ "$ACTION" = "ifup" -o "$ACTION" = "ifupdate" ] || exit 0
+[ "$INTERFACE" = "wan6" ] || exit 0
+
+(
+    i=0
+    while [ "$i" -lt 15 ]; do
+        # 只认有真实网关的默认路由（排除 blackhole/unreachable）
+        if ip -6 route show default 2>/dev/null | grep -q " via "; then
+            logger -t wan6-odhcpd "IPv6 default route via gateway ready, reload odhcpd (waited ${i}s)"
+            /etc/init.d/odhcpd reload >/dev/null 2>&1
+            exit 0
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    logger -t wan6-odhcpd "timeout waiting IPv6 gateway route, skip odhcpd reload"
+) >/dev/null 2>&1 &
+
+exit 0
