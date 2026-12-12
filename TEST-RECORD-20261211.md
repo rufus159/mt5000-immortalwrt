@@ -219,11 +219,11 @@ ocp_active, bnd, cpu_idle, mem_free, temp
 | 硬件卸载 | `flow_offloading=1`、`flow_offloading_hw=1`、`fullcone=1` |
 | PPE 条目 | ppe0 BND=1、ppe1 BND=1（正常工作） |
 | 统一锁 | `serial_mdio=1`、`bad_resolved=6`（拔插测试累计，稳态不增长） |
-| WAN | PPPoE up，`172.17.22.195` |
+| WAN | PPPoE up，`<WAN公网IP>` |
 | DHCP 租约 | 6 个 |
-| ARP 活跃设备 | 10 台（含 PC `192.168.1.217`） |
+| ARP 活跃设备 | 10 台（含 PC `192.168.1.x`） |
 | 外网 | ICMP 3/3 收到，0% 丢包 |
-| DNS | `www.baidu.com` → `183.240.99.224` 解析正常 |
+| DNS | `www.baidu.com` → `<DNS解析IP>` 解析正常 |
 
 ### 8.2 与 v2/v3 时代故障的对比
 
